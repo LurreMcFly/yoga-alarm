@@ -95,6 +95,7 @@ fun RoutineCameraScreen(
     showTechnicalStop: Boolean,
     earnsStreak: Boolean,
     completionPending: Boolean,
+    onRetrySave: (() -> Unit)?,
     completionStreakDays: Int,
     onBack: () -> Unit,
     onStop: () -> Unit,
@@ -118,7 +119,7 @@ fun RoutineCameraScreen(
         val bottomInset = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() }
         val glyphSize = if (compactLandscape) 72.dp else 96.dp
         if (uiState.phase == RoutinePhase.COMPLETE) {
-            RoutineCompletion(uiState, completionStreakDays, earnsStreak, completionPending, showBack, onBack)
+            RoutineCompletion(uiState, completionStreakDays, earnsStreak, completionPending, onRetrySave, showBack, onBack)
             return@BoxWithConstraints
         }
         if (uiState.phase != RoutinePhase.COMPLETE) {
@@ -423,6 +424,7 @@ private fun RoutineCompletion(
     streakDays: Int,
     earnsStreak: Boolean,
     completionPending: Boolean,
+    onRetrySave: (() -> Unit)?,
     showBack: Boolean,
     onBack: () -> Unit,
 ) {
@@ -523,8 +525,8 @@ private fun RoutineCompletion(
                 }
             }
             Spacer(Modifier.height(24.dp))
-            Button(onClick = onBack, enabled = !completionPending, colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color(0xFF07100A))) {
-                Text("Done", modifier = Modifier.padding(horizontal = 36.dp, vertical = 5.dp), fontWeight = FontWeight.Bold)
+            Button(onClick = onRetrySave ?: onBack, enabled = !completionPending || onRetrySave != null, colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color(0xFF07100A))) {
+                Text(if (onRetrySave != null) "Retry saving streak" else "Done", modifier = Modifier.padding(horizontal = 36.dp, vertical = 5.dp), fontWeight = FontWeight.Bold)
             }
         }
         // Animate outside the scrollable footer so its clip cannot hide the number in the sun.

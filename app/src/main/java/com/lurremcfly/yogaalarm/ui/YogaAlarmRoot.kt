@@ -602,38 +602,37 @@ internal fun YogaAlarmRoot(
                 "camera" -> {
                     val testAlarm = cameraAlarm ?: pendingEditorAlarm ?: AlarmConfig.create(editingAlarmId)
                     val routeToken = routineOccurrenceToken
+                    val earnsStreak = firedRoutine || fullRoutineTest
                     CameraPermissionRoute(
                         alarm = testAlarm,
                         occurrenceToken = routeToken,
                         viewModel = routineViewModel,
                         onRoutineComplete = { token, completedAt ->
-                            if (onboardingPractice) onboardingPracticeComplete = true
-                            else if (firedRoutine && token != null && token == routineOccurrenceToken) {
+                            if (onboardingPractice) {
+                                onboardingPracticeComplete = true
+                            } else if (earnsStreak) {
+                                val alarmToken = token?.takeIf { firedRoutine && it == routineOccurrenceToken }
                                 wakeProgress = withContext(NonCancellable + Dispatchers.IO) {
-                                    val committed = trialStore.complete(token, completedAt,
+                                    val committed = alarmToken != null && trialStore.complete(alarmToken, completedAt,
                                         paid = { billingManager.state.value.entitlement != null },
                                         verifying = { billingManager.state.value.deferTrialConversion })
-                                    occurrenceStore.find(token)?.let(wakeProgressStore::recordOccurrenceCompletion)
+                                    val saved = wakeProgressStore.recordCompletion(completedAt, alarmToken)
                                     if (committed) {
                                         analytics.recordOnce("first_real_alarm_completed", "installation")
                                         analytics.recordOnce("alarm_day_completed", completedAt.toLocalDate().toString())
                                     }
-                                    wakeProgressStore.load()
+                                    saved
                                 }
                                 today = LocalDate.now()
-                                trial = trialStore.load()
-                                alarms = store.load()
-                            } else if (fullRoutineTest && !firedRoutine) {
-                                wakeProgress = withContext(NonCancellable + Dispatchers.IO) {
-                                    runCatching { wakeProgressStore.recordCompletion(completedAt) }
-                                    wakeProgressStore.load()
+                                if (firedRoutine) {
+                                    trial = trialStore.load()
+                                    alarms = store.load()
                                 }
-                                today = LocalDate.now()
                             }
                         },
                         onCompletionPresentationFinished = { if (routeToken == routineOccurrenceToken && firedAlarmId == null) onAlarmPresentationFinished() },
                         isFiredAlarm = firedRoutine,
-                        earnsStreak = firedRoutine || fullRoutineTest,
+                        earnsStreak = earnsStreak,
                         cameraStartRequested = firedRoutine && cameraStartAlarmId == testAlarm.id && routeToken == firedOccurrenceToken,
                         onCameraStartHandled = { onCameraStartHandled(testAlarm.id) },
                         isOnboardingPractice = onboardingPractice,

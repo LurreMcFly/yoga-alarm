@@ -134,6 +134,7 @@ internal fun CameraPermissionRoute(
     val currentOnRoutineComplete by rememberUpdatedState(onRoutineComplete)
     val currentOnCompletionPresentationFinished by rememberUpdatedState(onCompletionPresentationFinished)
     var completionDelivered by remember(occurrenceToken, alarm.id, isFiredAlarm) { mutableStateOf(false) }
+    var saveFailed by remember(occurrenceToken, alarm.id, isFiredAlarm) { mutableStateOf(false) }
     var completionDateTime by rememberSaveable(occurrenceToken, alarm.id, isFiredAlarm) { mutableStateOf<String?>(null) }
     val completionPending = uiState.phase == RoutinePhase.COMPLETE && earnsStreak && !completionDelivered
     var completionDeadline by rememberSaveable(alarm.id, isFiredAlarm, occurrenceToken) { mutableStateOf<Long?>(null) }
@@ -248,12 +249,17 @@ internal fun CameraPermissionRoute(
             if (completionDeadline == null) completionDeadline = SystemClock.elapsedRealtime() + 10_000L
         }
     }
-    LaunchedEffect(uiState.phase, occurrenceToken, alarm.id, isFiredAlarm) {
-        if (uiState.phase == RoutinePhase.COMPLETE && !completionDelivered) {
+    LaunchedEffect(uiState.phase, occurrenceToken, alarm.id, isFiredAlarm, saveFailed) {
+        if (uiState.phase == RoutinePhase.COMPLETE && !completionDelivered && !saveFailed) {
             val completedAt = occurrence?.completedAt ?: completionDateTime?.let(ZonedDateTime::parse) ?: ZonedDateTime.now()
             completionDateTime = completedAt.toString()
-            currentOnRoutineComplete(occurrenceToken, completedAt)
-            completionDelivered = true
+            try {
+                currentOnRoutineComplete(occurrenceToken, completedAt)
+                completionDelivered = true
+            } catch (error: java.io.IOException) {
+                android.util.Log.e("RoutineCompletion", "Could not save completion", error)
+                saveFailed = true
+            }
         }
     }
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
@@ -339,6 +345,7 @@ internal fun CameraPermissionRoute(
                 showTechnicalStop = isFiredAlarm,
                 earnsStreak = earnsStreak,
                 completionPending = completionPending,
+                onRetrySave = if (saveFailed) ({ saveFailed = false }) else null,
                 completionStreakDays = if (earnsStreak && completionDelivered) streakDays else 0,
                 onBack = { if (!completionPending) onBack() },
                 onStop = onStopAlarm,

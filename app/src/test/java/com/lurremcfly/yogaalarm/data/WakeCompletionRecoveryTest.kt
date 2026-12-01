@@ -25,6 +25,16 @@ class WakeCompletionRecoveryTest {
         progress = WakeProgressStore(context)
     }
 
+    @Test fun completedRoutineWithMissingAlarmRecordStillShowsFirstDayOnReturnHome() {
+        val now = ZonedDateTime.now()
+        val saved = progress.recordCompletion(now, "missing-occurrence")
+        assertEquals(1, saved.streakDays)
+        val home = WakeProgressStore(context).load(now)
+        assertEquals(1, home.streakDays)
+        assertEquals(setOf(now.toLocalDate()), home.completedDates)
+        assertEquals(1, progress.recordCompletion(now).streakDays)
+    }
+
     @Test fun olderCompletionReplayDoesNotRegressDateOrIncrementStreak() {
         val today = ZonedDateTime.now()
         val yesterday = today.minusDays(1)

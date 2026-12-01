@@ -51,12 +51,11 @@ class WakeProgressStore(private val context: Context) {
         if (occurrence.progressRecorded) return
         val completedAt = occurrence.completedAt ?: return
         runCatching {
-            recordCompletion(completedAt)
-            AlarmOccurrenceStore(context).markProgressRecorded(occurrence.token)
+            recordCompletion(completedAt, occurrence.token)
         }
     }
 
-    fun recordCompletion(now: ZonedDateTime = ZonedDateTime.now()): WakeProgress = synchronized(AlarmStorageLock) {
+    fun recordCompletion(now: ZonedDateTime = ZonedDateTime.now(), occurrenceToken: String? = null): WakeProgress = synchronized(AlarmStorageLock) {
         val date = now.toLocalDate()
         val last = preferences.getString(KEY_LAST_COMPLETION_DATE, null)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         // Recovery can replay a committed occurrence after midnight or after a newer completion.
@@ -65,7 +64,11 @@ class WakeProgressStore(private val context: Context) {
             val current = load()
             current.copy(completedDates = current.completedDates + date)
         } else load(now).completeRoutine(date)
-        check(save(updated)) { "Could not persist completed alarm progress" }
+        if (!save(updated)) throw java.io.IOException("Could not persist completed alarm progress")
+        if (occurrenceToken != null) {
+            val occurrences = AlarmOccurrenceStore(context)
+            if (occurrences.find(occurrenceToken)?.completedAt != null) occurrences.markProgressRecorded(occurrenceToken)
+        }
         updated
     }
 
