@@ -93,7 +93,8 @@ fun RoutineCameraScreen(
     showStop: Boolean,
     showEmergencyStop: Boolean,
     showTechnicalStop: Boolean,
-    isTest: Boolean,
+    earnsStreak: Boolean,
+    completionPending: Boolean,
     completionStreakDays: Int,
     onBack: () -> Unit,
     onStop: () -> Unit,
@@ -117,7 +118,7 @@ fun RoutineCameraScreen(
         val bottomInset = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() }
         val glyphSize = if (compactLandscape) 72.dp else 96.dp
         if (uiState.phase == RoutinePhase.COMPLETE) {
-            RoutineCompletion(uiState, completionStreakDays, isTest, showBack, onBack)
+            RoutineCompletion(uiState, completionStreakDays, earnsStreak, completionPending, showBack, onBack)
             return@BoxWithConstraints
         }
         if (uiState.phase != RoutinePhase.COMPLETE) {
@@ -417,7 +418,14 @@ private fun RoutineCountdown(progress: StateFlow<RoutineProgress>, seconds: Int,
 }
 
 @Composable
-private fun RoutineCompletion(state: RoutineUiState, streakDays: Int, isTest: Boolean, showBack: Boolean, onBack: () -> Unit) {
+private fun RoutineCompletion(
+    state: RoutineUiState,
+    streakDays: Int,
+    earnsStreak: Boolean,
+    completionPending: Boolean,
+    showBack: Boolean,
+    onBack: () -> Unit,
+) {
     var presented by rememberSaveable(streakDays) { mutableStateOf(false) }
     val sunrise = remember(streakDays) { Animatable(if (presented) 1f else 0f) }
     val entrance = remember(streakDays) { Animatable(if (presented) 1f else 0f) }
@@ -473,7 +481,7 @@ private fun RoutineCompletion(state: RoutineUiState, streakDays: Int, isTest: Bo
             )
         }
         if (showBack) {
-            TextButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart)
+            TextButton(onClick = onBack, enabled = !completionPending, modifier = Modifier.align(Alignment.TopStart)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(10.dp)) {
                 Text("‹ Alarm", color = Color.White)
             }
@@ -490,7 +498,7 @@ private fun RoutineCompletion(state: RoutineUiState, streakDays: Int, isTest: Bo
             Text(statusTitle(state, true), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center, modifier = Modifier.graphicsLayer { alpha = sunrise.value })
             Spacer(Modifier.height(8.dp))
-            Text(if (isTest) "Test complete. Your streak did not change." else statusDetail(state), color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp,
+            Text(if (earnsStreak) statusDetail(state) else "Test complete. Your streak did not change.", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp,
                 modifier = Modifier.graphicsLayer { alpha = sunrise.value })
             if (streakDays > 0) {
                 Spacer(Modifier.height(22.dp))
@@ -515,7 +523,7 @@ private fun RoutineCompletion(state: RoutineUiState, streakDays: Int, isTest: Bo
                 }
             }
             Spacer(Modifier.height(24.dp))
-            Button(onClick = onBack, colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color(0xFF07100A))) {
+            Button(onClick = onBack, enabled = !completionPending, colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color(0xFF07100A))) {
                 Text("Done", modifier = Modifier.padding(horizontal = 36.dp, vertical = 5.dp), fontWeight = FontWeight.Bold)
             }
         }

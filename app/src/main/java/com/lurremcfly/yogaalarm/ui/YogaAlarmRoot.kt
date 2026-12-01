@@ -66,13 +66,13 @@ import com.lurremcfly.yogaalarm.BuildConfig
 import com.lurremcfly.yogaalarm.analytics.MonetizationAnalytics
 import com.lurremcfly.yogaalarm.data.WakeProgressStore
 import com.lurremcfly.yogaalarm.model.AlarmConfig
-import com.lurremcfly.yogaalarm.model.AlarmOccurrence
 import com.lurremcfly.yogaalarm.model.FreeTransition
 import com.lurremcfly.yogaalarm.model.TrialEnrollment
 import com.lurremcfly.yogaalarm.model.YogaPose
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
@@ -96,14 +96,6 @@ internal fun YogaAlarmRoot(
     val occurrenceStore = remember { AlarmOccurrenceStore(context.applicationContext) }
     val store = remember { AlarmStore(context.applicationContext) }
     val wakeProgressStore = remember { WakeProgressStore(context.applicationContext) }
-    fun recordCompletionProgress(occurrence: AlarmOccurrence) {
-        if (occurrence.progressRecorded) return
-        val completedAt = occurrence.completedAt ?: return
-        runCatching {
-            wakeProgressStore.recordCompletion(completedAt)
-            occurrenceStore.markProgressRecorded(occurrence.token)
-        }
-    }
     val billingManager = remember { PlayBillingManager(context.applicationContext) }
     val billingState by billingManager.state.collectAsStateWithLifecycle()
     var alarms by remember { mutableStateOf(store.load()) }
@@ -239,6 +231,7 @@ internal fun YogaAlarmRoot(
         return current
     }
     var firedRoutine by rememberSaveable { mutableStateOf(false) }
+    var fullRoutineTest by rememberSaveable { mutableStateOf(false) }
     var remainingSnoozes by rememberSaveable { mutableStateOf(0) }
     fun closeFiredAlarm(token: String?, preserveSnooze: Boolean = false) {
         if (token != routineOccurrenceToken || (firedOccurrenceToken != null && token != firedOccurrenceToken && firedAlarmId != null)) return
@@ -344,7 +337,8 @@ internal fun YogaAlarmRoot(
     }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            occurrenceStore.pendingCompletions().sortedBy { it.completedAt }.forEach(::recordCompletionProgress)
+            occurrenceStore.pendingCompletions().sortedBy { it.completedAt }
+                .forEach(wakeProgressStore::recordOccurrenceCompletion)
         }
         wakeProgress = wakeProgressStore.load()
     }
@@ -437,6 +431,7 @@ internal fun YogaAlarmRoot(
         pendingEditorAlarm = fired
         cameraAlarm = fired
         firedRoutine = true
+        fullRoutineTest = false
         remainingSnoozes = if (fired.snoozeEnabled) {
             occurrence.remainingSnoozes.coerceIn(0, fired.snoozeCount)
         } else {
@@ -568,6 +563,7 @@ internal fun YogaAlarmRoot(
                             pendingEditorAlarm = draft
                             cameraAlarm = draft
                             firedRoutine = false
+                            fullRoutineTest = true
                             onboardingPractice = false
                             route = "camera"
                         },
@@ -575,6 +571,7 @@ internal fun YogaAlarmRoot(
                             pendingEditorAlarm = draft
                             cameraAlarm = draft.copy(routine = listOf(step))
                             firedRoutine = false
+                            fullRoutineTest = false
                             onboardingPractice = false
                             route = "camera"
                         },
@@ -596,6 +593,7 @@ internal fun YogaAlarmRoot(
                             onboardingPracticeComplete = false
                             onboardingPracticePose = draft.routine.first().pose
                             firedRoutine = false
+                            fullRoutineTest = false
                             route = "camera"
                         },
                         practiceComplete = onboardingPracticeComplete && onboardingPracticePose == initial.routine.firstOrNull()?.pose,
@@ -611,27 +609,31 @@ internal fun YogaAlarmRoot(
                         onRoutineComplete = { token, completedAt ->
                             if (onboardingPractice) onboardingPracticeComplete = true
                             else if (firedRoutine && token != null && token == routineOccurrenceToken) {
-                                snackbarScope.launch {
-                                    val committed = withContext(Dispatchers.IO) {
-                                        trialStore.complete(token, completedAt,
-                                            paid = { billingManager.state.value.entitlement != null },
-                                            verifying = { billingManager.state.value.deferTrialConversion })
-                                    }
+                                wakeProgress = withContext(NonCancellable + Dispatchers.IO) {
+                                    val committed = trialStore.complete(token, completedAt,
+                                        paid = { billingManager.state.value.entitlement != null },
+                                        verifying = { billingManager.state.value.deferTrialConversion })
+                                    occurrenceStore.find(token)?.let(wakeProgressStore::recordOccurrenceCompletion)
                                     if (committed) {
-                                        withContext(Dispatchers.IO) {
-                                            occurrenceStore.find(token)?.let(::recordCompletionProgress)
-                                        }
-                                        wakeProgress = wakeProgressStore.load()
-                                        trial = trialStore.load()
-                                        alarms = store.load()
                                         analytics.recordOnce("first_real_alarm_completed", "installation")
                                         analytics.recordOnce("alarm_day_completed", completedAt.toLocalDate().toString())
                                     }
+                                    wakeProgressStore.load()
                                 }
+                                today = LocalDate.now()
+                                trial = trialStore.load()
+                                alarms = store.load()
+                            } else if (fullRoutineTest && !firedRoutine) {
+                                wakeProgress = withContext(NonCancellable + Dispatchers.IO) {
+                                    runCatching { wakeProgressStore.recordCompletion(completedAt) }
+                                    wakeProgressStore.load()
+                                }
+                                today = LocalDate.now()
                             }
                         },
                         onCompletionPresentationFinished = { if (routeToken == routineOccurrenceToken && firedAlarmId == null) onAlarmPresentationFinished() },
                         isFiredAlarm = firedRoutine,
+                        earnsStreak = firedRoutine || fullRoutineTest,
                         cameraStartRequested = firedRoutine && cameraStartAlarmId == testAlarm.id && routeToken == firedOccurrenceToken,
                         onCameraStartHandled = { onCameraStartHandled(testAlarm.id) },
                         isOnboardingPractice = onboardingPractice,
@@ -797,6 +799,7 @@ internal fun YogaAlarmRoot(
                             pendingEditorAlarm = null
                             cameraAlarm = saved
                             firedRoutine = false
+                            fullRoutineTest = true
                             route = "camera"
                         }
                     },

@@ -3,6 +3,7 @@ package com.lurremcfly.yogaalarm.data
 import android.content.Context
 import com.lurremcfly.yogaalarm.alarm.AlarmScheduler
 import com.lurremcfly.yogaalarm.model.AlarmConfig
+import com.lurremcfly.yogaalarm.model.AlarmOccurrence
 import com.lurremcfly.yogaalarm.model.StreakSchedule
 import com.lurremcfly.yogaalarm.model.WakeProgress
 import org.json.JSONArray
@@ -44,6 +45,15 @@ class WakeProgressStore(private val context: Context) {
         save(progress)
         preferences.edit().putString(KEY_CHECKED_AT, now.toLocalDateTime().toString()).apply()
         progress
+    }
+
+    internal fun recordOccurrenceCompletion(occurrence: AlarmOccurrence) {
+        if (occurrence.progressRecorded) return
+        val completedAt = occurrence.completedAt ?: return
+        runCatching {
+            recordCompletion(completedAt)
+            AlarmOccurrenceStore(context).markProgressRecorded(occurrence.token)
+        }
     }
 
     fun recordCompletion(now: ZonedDateTime = ZonedDateTime.now()): WakeProgress = synchronized(AlarmStorageLock) {

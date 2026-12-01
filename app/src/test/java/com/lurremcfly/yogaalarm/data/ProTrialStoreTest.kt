@@ -286,10 +286,34 @@ class ProTrialStoreTest : ProTrialStoreFixture() {
         val outcome = AlarmOccurrenceStore(context).find(last.token)!!
         assertTrue(outcome.terminal)
         assertEquals(first.plusDays(4), outcome.completedAt)
+        val progress = WakeProgressStore(context)
+        progress.recordOccurrenceCompletion(outcome)
+        val savedProgress = progress.load(first.plusDays(4))
+        assertEquals(1, savedProgress.streakDays)
+        assertEquals(setOf(first.plusDays(4).toLocalDate()), savedProgress.completedDates)
+        assertTrue(occurrences.pendingCompletions().none { it.token == last.token })
         assertNull(occurrences.ringing(last.token))
         assertTrue(trials.complete(last.token, first.plusDays(5), { false }, { false }))
         assertEquals(previous, trials.load())
         assertEquals(alarm, alarms.load().single())
+    }
+
+    @Test fun fullRoutineTestEarnsOneStreakDayWithoutUsingAnAlarmTrialDay() {
+        val trial = trials.enroll(true, true)
+        val now = ZonedDateTime.now()
+        val progress = WakeProgressStore(context)
+        progress.recordCompletion(now)
+        progress.recordCompletion(now)
+
+        assertEquals(1, progress.load(now).streakDays)
+        assertEquals(setOf(now.toLocalDate()), progress.load(now).completedDates)
+        assertEquals(trial, trials.load())
+
+        val occurrence = occurrences.begin(AlarmConfig.create(1), 0)
+        assertTrue(trials.complete(occurrence.token, now, { false }, { false }))
+        progress.recordOccurrenceCompletion(occurrences.find(occurrence.token)!!)
+        assertEquals(1, progress.load(now).streakDays)
+        assertEquals(1, trials.load().dates.size)
     }
 
     @Test fun stoppedOrUnknownOccurrencesDoNotConsumeDaysAndPaidCompletionDoesNotChargePreview() {
