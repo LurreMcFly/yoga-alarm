@@ -71,6 +71,7 @@ fun AppSettingsSheet(
     onOpenPro: () -> Unit,
     onManageSubscription: () -> Unit,
     onOpenPrivacy: () -> Unit,
+    onRateApp: () -> Unit,
     onOpenHelp: () -> Unit,
     monetizationTesting: @Composable (() -> Unit)? = null,
     offlineAccessExpired: Boolean = false,
@@ -245,6 +246,15 @@ fun AppSettingsSheet(
                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
                         ) {
                             Text("How to use Yoga Alarm", modifier = Modifier.fillMaxWidth(), color = Forest, fontSize = 15.sp)
+                        }
+                        HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = Hairline)
+                        TextButton(
+                            onClick = onRateApp,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                            shape = RoundedCornerShape(0.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                        ) {
+                            Text("Rate on Google Play", modifier = Modifier.fillMaxWidth(), color = Forest, fontSize = 15.sp)
                         }
                         HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = Hairline)
                         TextButton(

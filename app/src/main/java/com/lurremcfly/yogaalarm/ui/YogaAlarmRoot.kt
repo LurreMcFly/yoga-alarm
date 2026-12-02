@@ -878,6 +878,19 @@ internal fun YogaAlarmRoot(
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
+    fun openRatingListing(params: Map<String, String>) {
+        try {
+            openLink("https://play.google.com/store/apps/details?id=com.lurremcfly.yogaalarm")
+            if (!internalTestMode) analytics.record("trial_review_store_opened", params)
+            snackbarScope.launch {
+                withContext(NonCancellable + Dispatchers.IO) { trialStore.markReviewRequested() }
+                trial = trialStore.load()
+            }
+        } catch (_: ActivityNotFoundException) {
+            snackbarScope.launch { snackbarHost.showSnackbar("Couldn’t open Google Play.") }
+        }
+    }
+
     val prompt = reviewPrompt
     if (prompt != null && reviewDialogOpen && canShowReview && !keyguard.isKeyguardLocked) {
         val params = mapOf("session" to prompt.session.toString())
@@ -894,16 +907,7 @@ internal fun YogaAlarmRoot(
                 TextButton(onClick = {
                     reviewPrompt = null
                     reviewDialogOpen = false
-                    try {
-                        openLink("https://play.google.com/store/apps/details?id=com.lurremcfly.yogaalarm")
-                        if (!internalTestMode) analytics.record("trial_review_store_opened", params)
-                        snackbarScope.launch {
-                            withContext(NonCancellable + Dispatchers.IO) { trialStore.markReviewRequested() }
-                            trial = trialStore.load()
-                        }
-                    } catch (_: ActivityNotFoundException) {
-                        snackbarScope.launch { snackbarHost.showSnackbar("Couldn’t open Google Play.") }
-                    }
+                    openRatingListing(params)
                 }) { Text("Rate on Google Play") }
             },
         )
@@ -970,6 +974,7 @@ internal fun YogaAlarmRoot(
             onManageSubscription = {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLAY_SUBSCRIPTIONS_URL)))
             },
+            onRateApp = { openRatingListing(mapOf("entry_point" to "settings")) },
             onOpenPrivacy = {
                 settingsSheetOpen = false
                 privacySheetOpen = true
