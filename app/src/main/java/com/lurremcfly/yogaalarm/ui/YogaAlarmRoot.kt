@@ -5,11 +5,13 @@ import android.app.Activity
 import android.app.AlarmManager
 import android.app.KeyguardManager
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +80,7 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 private class PendingSchedule(val editorSave: Boolean)
+private data class TrialReviewPrompt(val token: String, val session: Int, val completedAtMillis: Long)
 
 @Composable
 internal fun YogaAlarmRoot(
@@ -126,6 +130,9 @@ internal fun YogaAlarmRoot(
     var paywallFeature by rememberSaveable { mutableStateOf<String?>(null) }
     var testingBusy by remember { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(false) }
+    var reviewPauseCount by remember { mutableIntStateOf(0) }
+    var reviewPrompt by remember { mutableStateOf<TrialReviewPrompt?>(null) }
+    var reviewDialogOpen by remember { mutableStateOf(false) }
     val trialEnabled = !internalTestMode || internalTestTrial
     val activeTrial = trial.active && trialEnabled
     val effectivePro = (if (internalTestMode) internalTestPro else proEntitlement != null) || activeTrial
@@ -241,6 +248,8 @@ internal fun YogaAlarmRoot(
             .putExtra(AlarmScheduler.EXTRA_OCCURRENCE_TOKEN, token)
             .putExtra(AlarmForegroundService.EXTRA_PRESERVE_OCCURRENCE, preserveSnooze))
         onAlarmPresentationFinished()
+        reviewPrompt = null
+        reviewDialogOpen = false
         firedRoutine = false
         remainingSnoozes = 0
         trial = trialStore.load()
@@ -317,7 +326,12 @@ internal fun YogaAlarmRoot(
         wakeProgress = wakeProgressStore.load()
         trial = trialStore.load()
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { resumed = false }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        resumed = false
+        reviewPauseCount++
+        reviewPrompt = null
+        reviewDialogOpen = false
+    }
     LaunchedEffect(internalTestMode, trial.transition) {
         val observed = trial
         val testing = internalTestMode
@@ -441,7 +455,8 @@ internal fun YogaAlarmRoot(
         onFiredAlarmHandled()
     }
 
-    val safeHome = resumed && !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
+    val keyguard = context.getSystemService(KeyguardManager::class.java)
+    val safeHome = resumed && !keyguard.isKeyguardLocked &&
         route == "home" && !firedRoutine && firedAlarmId == null &&
         AlarmForegroundService.ringingAlarm.value == null && !occurrenceStore.hasInFlight() && !onboardingPending && onboardingStep == null &&
         !onboardingInvitationOpen && !permissionFlowInFlight && !settingsSheetOpen && !privacySheetOpen && !freeSettingsOpen
@@ -478,6 +493,25 @@ internal fun YogaAlarmRoot(
             pendingEditorAlarm = pendingEditorAlarm?.copy(routine = current.routine, sound = current.sound,
                 trialFallback = current.trialFallback, trialCustomization = current.trialCustomization, trialOriginal = current.trialOriginal)
         }
+    }
+    val canShowReview = route == "camera" && resumed && firedRoutine && firedAlarmId == null && trialEnabled && !trial.retired &&
+        !trial.reviewRequested && !trialStore.hasPaidAccess(billingState.entitlement != null)
+    LaunchedEffect(reviewPrompt, canShowReview, routineOccurrenceToken) {
+        val prompt = reviewPrompt ?: return@LaunchedEffect
+        if (!canShowReview || prompt.token != routineOccurrenceToken) {
+            reviewPrompt = null
+            reviewDialogOpen = false
+            return@LaunchedEffect
+        }
+        delay((prompt.completedAtMillis + 5_000L - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        if (!resumed || keyguard.isKeyguardLocked || trialStore.hasPaidAccess(billingManager.state.value.entitlement != null) ||
+            SystemClock.elapsedRealtime() >= prompt.completedAtMillis + 10_000L
+        ) {
+            reviewPrompt = null
+            return@LaunchedEffect
+        }
+        reviewDialogOpen = true
+        if (!internalTestMode) analytics.record("trial_review_prompt_shown", mapOf("session" to prompt.session.toString()))
     }
     LaunchedEffect(safeHome, trial.pendingMilestone, trialOfferAvailable, proPaywallOpen, internalTestMode, internalTestPro, internalTestTrial) {
         if (trial.pendingMilestone != 5 || !safeHome || proPaywallOpen || (!BuildConfig.PRO_TRIAL_ROLLOUT_ENABLED && !internalTestTrial) ||
@@ -612,10 +646,15 @@ internal fun YogaAlarmRoot(
                                 onboardingPracticeComplete = true
                             } else if (earnsStreak) {
                                 val alarmToken = token?.takeIf { firedRoutine && it == routineOccurrenceToken }
+                                val reviewStart = SystemClock.elapsedRealtime()
+                                val pauseCount = reviewPauseCount
+                                val reviewAllowedAtCompletion = resumed && !keyguard.isKeyguardLocked
+                                var reviewSession: Int? = null
                                 wakeProgress = withContext(NonCancellable + Dispatchers.IO) {
                                     val committed = alarmToken != null && trialStore.complete(alarmToken, completedAt,
                                         paid = { billingManager.state.value.entitlement != null },
-                                        verifying = { billingManager.state.value.deferTrialConversion })
+                                        verifying = { billingManager.state.value.deferTrialConversion },
+                                        onReviewSession = { reviewSession = it })
                                     val saved = wakeProgressStore.recordCompletion(completedAt, alarmToken)
                                     if (committed) {
                                         analytics.recordOnce("first_real_alarm_completed", "installation")
@@ -627,6 +666,12 @@ internal fun YogaAlarmRoot(
                                 if (firedRoutine) {
                                     trial = trialStore.load()
                                     alarms = store.load()
+                                }
+                                val session = reviewSession
+                                if (alarmToken != null && session != null && reviewAllowedAtCompletion && pauseCount == reviewPauseCount &&
+                                    resumed && !keyguard.isKeyguardLocked && alarmToken == routineOccurrenceToken
+                                ) {
+                                    reviewPrompt = TrialReviewPrompt(alarmToken, session, reviewStart)
                                 }
                             }
                         },
@@ -831,6 +876,37 @@ internal fun YogaAlarmRoot(
 
     fun openLink(url: String) {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }
+
+    val prompt = reviewPrompt
+    if (prompt != null && reviewDialogOpen && canShowReview && !keyguard.isKeyguardLocked) {
+        val params = mapOf("session" to prompt.session.toString())
+        val dismissReview: () -> Unit = {
+            reviewPrompt = null
+            reviewDialogOpen = false
+            if (!internalTestMode) analytics.record("trial_review_later", params)
+        }
+        AlertDialog(
+            onDismissRequest = dismissReview,
+            title = { Text("Would you like to rate Yoga Alarm on Google Play?") },
+            dismissButton = { TextButton(onClick = dismissReview) { Text("Maybe later") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    reviewPrompt = null
+                    reviewDialogOpen = false
+                    try {
+                        openLink("https://play.google.com/store/apps/details?id=com.lurremcfly.yogaalarm")
+                        if (!internalTestMode) analytics.record("trial_review_store_opened", params)
+                        snackbarScope.launch {
+                            withContext(NonCancellable + Dispatchers.IO) { trialStore.markReviewRequested() }
+                            trial = trialStore.load()
+                        }
+                    } catch (_: ActivityNotFoundException) {
+                        snackbarScope.launch { snackbarHost.showSnackbar("Couldn’t open Google Play.") }
+                    }
+                }) { Text("Rate on Google Play") }
+            },
+        )
     }
 
     if (paywallVisible) {

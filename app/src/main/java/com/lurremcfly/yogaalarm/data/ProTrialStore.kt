@@ -37,29 +37,44 @@ class ProTrialStore(private val context: Context) {
     fun load(): ProTrial = synchronized(AlarmStorageLock) {
         runCatching {
             val json = JSONObject(preferences.getString(trialKey, "{}")!!)
+            val dates = json.optString("dates").split(',').filter { it.isNotEmpty() }.map(LocalDate::parse).take(5).toSet()
             ProTrial(
                 enrollment = TrialEnrollment.valueOf(json.optString("enrollment", "INELIGIBLE")),
                 enrolledAt = json.optLong("enrolledAt"),
-                dates = json.optString("dates").split(',').filter { it.isNotEmpty() }.map(LocalDate::parse).take(5).toSet(),
+                dates = dates,
+                reviewSessions = json.optInt("reviewSessions", dates.size),
                 retired = json.optBoolean("retired"),
                 pendingMilestone = json.optInt("pending").takeIf { it == 5 },
                 presented = json.optString("presented").split(',').mapNotNull(String::toIntOrNull).toSet(),
                 transition = FreeTransition.valueOf(json.optString("transition", "NOT_NEEDED")),
                 awaitingPurchaseResolution = json.optBoolean("awaitingPurchaseResolution"),
+                reviewRequested = json.optBoolean("reviewRequested"),
             )
         }.getOrDefault(ProTrial())
     }
 
     /** Caller runs on IO; all local completion/expiry writes share this checked commit. */
-    fun complete(token: String, now: ZonedDateTime, paid: () -> Boolean, verifying: () -> Boolean): Boolean = synchronized(AlarmStorageLock) {
+    fun complete(
+        token: String,
+        now: ZonedDateTime,
+        paid: () -> Boolean,
+        verifying: () -> Boolean,
+        onReviewSession: (Int) -> Unit = {},
+    ): Boolean = synchronized(AlarmStorageLock) {
         val occurrences = AlarmOccurrenceStore(context)
         val occurrence = occurrences.find(token) ?: return@synchronized false
         if (occurrence.completedAt != null) return@synchronized true
         if (occurrence.state != com.lurremcfly.yogaalarm.model.OccurrenceState.RINGING) return@synchronized false
-        recordCompletion(now.toLocalDate(), hasPaidAccess(paid()), !internalTestingEnabled() && verifying(),
-            updatePreview = !internalTestingEnabled() || internalTestTrialEnabled()) { editor ->
+        val previous = load()
+        val saved = recordCompletion(previous, now.toLocalDate(), hasPaidAccess(paid()), !internalTestingEnabled() && verifying(),
+            realSession = true, updatePreview = !internalTestingEnabled() || internalTestTrialEnabled()) { editor ->
             occurrences.stageCompleted(editor, token, now)
         }
+        val session = saved?.reviewSessions
+        if (session != null && session > previous.reviewSessions && (session == 2 || session == 4 || session >= 10 && session % 5 == 0)) {
+            onReviewSession(session)
+        }
+        saved != null
     }
 
     fun internalTestingEnabled(): Boolean = synchronized(AlarmStorageLock) {
@@ -91,6 +106,7 @@ class ProTrialStore(private val context: Context) {
         if (remaining != null) stage(editor, ProTrial(
             enrollment = TrialEnrollment.PREVIEW,
             enrolledAt = System.currentTimeMillis(),
+            reviewSessions = 5 - remaining,
             dates = (1..(5 - remaining)).map { now.minusDays(it.toLong()) }.toSet(),
         ), INTERNAL_TRIAL_KEY)
         val committed = editor.commit()
@@ -158,21 +174,25 @@ class ProTrialStore(private val context: Context) {
         val trial = load()
         if (!trial.active) return@synchronized false
         val date = maxOf(now.toLocalDate(), trial.dates.maxOrNull()?.plusDays(1) ?: now.toLocalDate())
-        recordCompletion(date, currentPaid = false, currentVerifying = false)
+        recordCompletion(trial, date, currentPaid = false, currentVerifying = false) != null
     }
 
     // Caller holds AlarmStorageLock. Real and synthetic days use the same accounting and expiry commit.
     private fun recordCompletion(
+        previous: ProTrial,
         date: LocalDate,
         currentPaid: Boolean,
         currentVerifying: Boolean,
+        realSession: Boolean = false,
         updatePreview: Boolean = true,
         stageOutcome: (SharedPreferences.Editor) -> Unit = {},
-    ): Boolean {
-        val previous = load()
+    ): ProTrial? {
         var trial = if (currentPaid || !updatePreview) previous else previous.complete(date)
         val store = AlarmStore(context)
         val current = store.load()
+        if (realSession && updatePreview && !currentPaid && previous.enrollment == TrialEnrollment.PREVIEW &&
+            !previous.retired && !previous.reviewRequested
+        ) trial = trial.copy(reviewSessions = previous.reviewSessions + 1)
         val converted = if (previous.active && trial.exhausted) {
             if (currentVerifying) {
                 trial = trial.copy(awaitingPurchaseResolution = true)
@@ -195,7 +215,7 @@ class ProTrialStore(private val context: Context) {
             store.stage(recovery, current)
             recovery.commit()
         }
-        return committed
+        return trial.takeIf { committed }
     }
 
     fun reconcile(paid: Boolean, verifying: Boolean, recoverablePaid: Boolean = false, ownershipResolved: Boolean = true): ProTrial = synchronized(AlarmStorageLock) {
@@ -231,8 +251,19 @@ class ProTrialStore(private val context: Context) {
 
     fun markPresented(milestone: Int) = synchronized(AlarmStorageLock) {
         val previous = load()
+        val next = previous.presented(milestone)
+        if (next == previous) return@synchronized false
         val editor = preferences.edit()
-        stage(editor, previous.presented(milestone))
+        stage(editor, next)
+        val committed = editor.commit()
+        if (!committed) preferences.edit().also { stage(it, previous) }.commit()
+        committed
+    }
+
+    fun markReviewRequested() = synchronized(AlarmStorageLock) {
+        val previous = load()
+        val editor = preferences.edit()
+        stage(editor, previous.copy(reviewRequested = true))
         val committed = editor.commit()
         if (!committed) preferences.edit().also { stage(it, previous) }.commit()
         committed
@@ -253,6 +284,7 @@ class ProTrialStore(private val context: Context) {
             .put("dates", trial.dates.sorted().joinToString(",")).put("retired", trial.retired)
             .put("pending", trial.pendingMilestone ?: 0).put("presented", trial.presented.sorted().joinToString(","))
             .put("awaitingPurchaseResolution", trial.awaitingPurchaseResolution)
+            .put("reviewRequested", trial.reviewRequested).put("reviewSessions", trial.reviewSessions)
             .put("transition", trial.transition.name).toString())
     }
 

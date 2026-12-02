@@ -9,6 +9,8 @@ data class ProTrial(
     val enrollment: TrialEnrollment = TrialEnrollment.INELIGIBLE,
     val enrolledAt: Long = 0,
     val dates: Set<LocalDate> = emptySet(),
+    val reviewSessions: Int = 0,
+    val reviewRequested: Boolean = false,
     val retired: Boolean = false,
     val pendingMilestone: Int? = null,
     val presented: Set<Int> = emptySet(),

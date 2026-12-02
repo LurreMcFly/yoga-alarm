@@ -74,6 +74,46 @@ class ProTrialStoreTest : ProTrialStoreFixture() {
         assertEquals(2, trials.load().dates.size)
     }
 
+    @Test fun reviewCountsRealSessionsAndOpeningListingSurvivesRestart() {
+        val alarm = AlarmConfig.create(1)
+        trials.enroll(true, true)
+        val days = mutableListOf<Int>()
+        fun completeAt(time: ZonedDateTime, paid: Boolean = false): String {
+            val occurrence = occurrences.begin(alarm, 1)
+            assertTrue(trials.complete(occurrence.token, time, { paid }, { false }, days::add))
+            return occurrence.token
+        }
+        completeAt(first)
+        completeAt(first.plusDays(1), paid = true)
+        assertTrue(days.isEmpty())
+        val second = completeAt(first.plusDays(1))
+        assertTrue(trials.complete(second, first.plusDays(2), { false }, { false }, days::add))
+        completeAt(first.plusDays(1))
+        assertEquals(listOf(2), days)
+        assertTrue(trials.markReviewRequested())
+        trials = ProTrialStore(context)
+        completeAt(first.plusDays(2))
+        completeAt(first.plusDays(3))
+        completeAt(first.plusDays(4))
+        assertEquals(listOf(2), days)
+        assertTrue(trials.load().exhausted)
+        assertEquals(0, trials.load().remaining)
+    }
+
+    @Test fun reviewContinuesEveryFifthSessionFromTenAcrossTrialExpiryAndRestart() {
+        trials.enroll(true, true)
+        val alarm = AlarmConfig.create(1)
+        val days = mutableListOf<Int>()
+        repeat(24) { index ->
+            if (index == 12) trials = ProTrialStore(context)
+            val date = first.plusDays(index.toLong() / 2)
+            val occurrence = occurrences.begin(alarm, 1)
+            assertTrue(trials.complete(occurrence.token, date, { false }, { false }, days::add))
+        }
+        assertEquals(listOf(2, 4, 10, 15, 20), days)
+        assertTrue(trials.load().exhausted)
+    }
+
     @Test fun fifthCompletionConvertsLatestAlarmsAtomicallyAndPreservesSnoozedSnapshot() {
         trials.enroll(true, true)
         val paid = customized(1)

@@ -66,6 +66,7 @@ class MonetizationAnalytics(context: Context) {
         "plan" -> value in setOf("monthly", "yearly", "lifetime")
         "feature" -> value in setOf("pose", "duration", "count", "sound", "routine")
         "outcome" -> value in setOf("purchased", "pending", "canceled", "failed", "restored", "unavailable")
+        "session" -> value.toIntOrNull()?.let { it > 0 } == true
         "milestone" -> value in setOf("2", "4", "5")
         "pose_count", "remaining_days" -> value.toIntOrNull()?.let { it in 0..10 } == true
         "hold_customized", "sound_customized" -> value in setOf("true", "false")
@@ -79,6 +80,7 @@ class MonetizationAnalytics(context: Context) {
         val EVENTS = setOf(
             "first_launch", "experiment_assigned", "first_alarm_saved", "first_real_alarm_completed", "alarm_day_completed",
             "trial_milestone_presented", "trial_customization_saved", "paywall_viewed", "offer_unavailable",
+            "trial_review_prompt_shown", "trial_review_later", "trial_review_store_opened",
             "plan_selected", "checkout_started", "checkout_outcome",
             "free_transition_applied", "purchase_restored",
         )
